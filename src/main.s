@@ -1,7 +1,7 @@
 ; open flag
 %define O_RDONLY 0
 
-section .data
+section .rodata
 	; constant strings
 	usage_string db `usage: 0x49 <filename>\n`, 0
 	usage_string_len equ $ - usage_string - 1
@@ -11,9 +11,14 @@ section .data
 
 	file_mode db "r", 0
 
+	hex db "0123456789abcdef"
+
 section .bss
 	fd resd 1
 	read_buffer resb 4096
+	dump_str resb 58 ; just enough for 1 line + '\n'
+	; no need for \0 since were supplying the length to write syscall
+	num_buffer resd 1
 
 section .text
 global _start
@@ -32,6 +37,119 @@ write_stdout:
 	int 0x80                ; syscall
 
 	pop ebx
+	pop ebp
+	ret
+
+; arg1: number to dump
+dump_file_offset:
+	push ebp
+	mov ebp, esp
+	push ebx
+
+	mov eax, dword [ebp+8]
+	mov ecx, dword [num_buffer]
+	shl ecx, 12
+	add eax, ecx
+	xor ecx, ecx
+	.dump_offset_loop:
+		cmp ecx, 8
+		je .dump_offset_loop_done
+
+		mov ebx, eax
+		shr ebx, 28
+		mov dl, byte [hex+ebx]
+		mov byte [dump_str+ecx], dl
+
+		shl eax, 4
+		inc ecx
+		jmp .dump_offset_loop
+	.dump_offset_loop_done:
+
+	pop ebx
+	pop ebp
+	ret
+
+; arg1: starting file offset
+dump_line:
+	push ebp
+	mov ebp, esp
+	push esi
+	mov esi, 11 ; string position of nibble
+
+	push dword [ebp+8]
+	call dump_file_offset
+	add esp, 4
+
+	mov eax, dword [ebp+8]
+
+	xor ecx, ecx
+	xor edx, edx
+	.dump_line_loop:
+		cmp ecx, 16
+		je .dump_line_loop_done
+
+		mov dl, byte [read_buffer+eax]
+		and dl, 0xf
+		mov dl, byte [hex+edx]
+		mov byte [dump_str+esi], dl
+		dec esi
+		mov dl, byte [read_buffer+eax]
+		shr dl, 4
+		mov dl, byte [hex+edx]
+		mov byte [dump_str+esi], dl
+
+		add esi, 4
+		inc eax
+
+		inc ecx
+		jmp .dump_line_loop
+	.dump_line_loop_done:
+
+	pop esi
+	pop ebp
+	ret
+
+; arg1: buffer size
+dump_buffer:
+	push ebp
+	mov ebp, esp
+
+	push 0
+	call dump_line
+	add esp, 4
+
+	push dword 58
+	push dump_str
+	call write_stdout
+	add esp, 8
+
+	mov ecx, dword [ebp+8]
+	sub ecx, 16
+	mov edx, 16
+	.dump_loop:
+		cmp ecx, 0
+		jle .dump_loop_done
+
+		push ecx
+		push edx
+
+		push edx
+		call dump_line
+		add esp, 4
+
+		push dword 58
+		push dump_str
+		call write_stdout
+		add esp, 8
+
+		pop edx
+		pop ecx
+
+		sub ecx, 16
+		add edx, 16
+		jmp .dump_loop
+	.dump_loop_done:
+
 	pop ebp
 	ret
 
@@ -70,6 +188,19 @@ _start:
 .opened:
 	mov dword [fd], eax
 
+	mov byte [dump_str + 8], ':' ; this will never change
+	mov byte [dump_str + 57], 10 ; newline
+	mov byte [dump_str + 58], 0 ; null-terminator
+	mov ecx, 9 ; 15 times + 3
+	.dump_str_init_loop:
+		cmp ecx, 54
+		jg .dump_str_init_loop_done
+
+		mov byte [dump_str + ecx], ' '
+		add ecx, 3
+		jmp .dump_str_init_loop
+	.dump_str_init_loop_done:
+
 	mov eax, 3 ; read syscall
 	mov ebx, dword [fd]
 	mov ecx, read_buffer
@@ -77,9 +208,13 @@ _start:
 	int 0x80
 	.reading_loop:
 		cmp eax, 0
-		je .reading_loop_end
+		je .reading_loop_done
 
-		; hexdumping logic to go here
+		push eax
+		call dump_buffer
+		add esp, 4
+
+		inc dword [num_buffer]
 
 		mov eax, 3 ; read syscall
 		mov ebx, dword [fd]
@@ -88,7 +223,7 @@ _start:
 		int 0x80
 
 		jmp .reading_loop
-	.reading_loop_end:
+	.reading_loop_done:
 
 	mov eax, 6 ; close syscall
 	mov ebx, dword [fd]
