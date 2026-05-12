@@ -70,6 +70,7 @@ dump_file_offset:
 	ret
 
 ; arg1: starting file offset
+; arg2: amt of bytes in buffer
 dump_line:
 	push ebp
 	mov ebp, esp
@@ -86,6 +87,8 @@ dump_line:
 	xor edx, edx
 	.dump_line_loop:
 		cmp ecx, 16
+		je .dump_line_loop_done
+		cmp ecx, dword [ebp+12]
 		je .dump_line_loop_done
 
 		mov dl, byte [read_buffer+eax]
@@ -105,6 +108,22 @@ dump_line:
 		jmp .dump_line_loop
 	.dump_line_loop_done:
 
+	; if ecx < 16 then we need to clear the rest of the line
+	; character position is already in esi
+	cmp ecx, 16
+	je .dump_line_end
+	.line_clear_loop:
+		cmp ecx, 16
+		je .line_clear_loop_end
+		mov byte [dump_str+esi], ' '
+		dec esi
+		mov byte [dump_str+esi], ' '
+		add esi, 4
+		inc ecx
+		jmp .line_clear_loop
+	.line_clear_loop_end:
+
+	.dump_line_end:
 	pop esi
 	pop ebp
 	ret
@@ -114,9 +133,10 @@ dump_buffer:
 	push ebp
 	mov ebp, esp
 
+	push dword [ebp+8]
 	push 0
 	call dump_line
-	add esp, 4
+	add esp, 8
 
 	push dword 58
 	push dump_str
@@ -130,18 +150,21 @@ dump_buffer:
 		cmp ecx, 0
 		jle .dump_loop_done
 
+		; saving
 		push ecx
 		push edx
 
+		push ecx
 		push edx
 		call dump_line
-		add esp, 4
+		add esp, 8
 
 		push dword 58
 		push dump_str
 		call write_stdout
 		add esp, 8
 
+		; restoring
 		pop edx
 		pop ecx
 
